@@ -10,6 +10,7 @@ The project provides:
 
 - a high-level workflow skill: `skills/workspace-routing/SKILL.md`
 - a lightweight helper script: `scripts/task-worktree`
+- an npm-installable CLI entrypoint
 - reference docs for the workflow and common scenarios
 - an integration guide for adapting the workflow to another repository
 
@@ -28,6 +29,89 @@ This project answers those questions with a simple operating model:
 - side worktrees = parallel implementation tasks
 - shared planning artifacts = one source of truth across workspaces
 
+## Install
+
+### npm
+
+Global install:
+
+```bash
+npm install -g workspace-routing-skill
+```
+
+Then use either command:
+
+```bash
+task-worktree status
+workspace-routing-skill status
+```
+
+One-off use with `npx`:
+
+```bash
+npx workspace-routing-skill status
+```
+
+### Source checkout
+
+If you prefer to use the script directly from source:
+
+```bash
+git clone git@github.com:bnfaf/workspace-routing-skill.git
+cd workspace-routing-skill
+scripts/task-worktree status
+```
+
+## Quick Start
+
+### 1. Inspect current routing
+
+```bash
+task-worktree status
+```
+
+### 2. Start a side task
+
+```bash
+task-worktree create feature/your-branch
+cd "$(task-worktree path feature/your-branch)"
+```
+
+### 3. Promote a side task back into the main workspace
+
+```bash
+task-worktree promote feature/your-branch
+```
+
+### 4. Read the workflow and integration docs
+
+- [docs/worktree-workflow.md](./docs/worktree-workflow.md)
+- [docs/integration.md](./docs/integration.md)
+
+## Commands
+
+```bash
+task-worktree create <branch> [base]
+task-worktree list
+task-worktree status
+task-worktree path <branch>
+task-worktree promote <branch>
+task-worktree remove <branch>
+```
+
+When installed via npm, `workspace-routing-skill` is available as an alias of `task-worktree`.
+
+## Workflow Summary
+
+1. Keep the current primary task in the main workspace.
+2. Put parallel implementation work into side worktrees.
+3. Resume existing side work in place instead of creating duplicate worktrees.
+4. Promote a side task into the main workspace when it becomes the new primary task.
+5. Keep planning/spec artifacts aligned across workspaces.
+
+See [docs/worktree-workflow.md](./docs/worktree-workflow.md) for the full workflow.
+See [docs/integration.md](./docs/integration.md) for repository integration guidance.
+
 ## Project Structure
 
 ```text
@@ -37,6 +121,7 @@ workspace-routing-skill/
 ├── LICENSE
 ├── README.md
 ├── SECURITY.md
+├── package.json
 ├── docs/
 │   ├── examples.md
 │   ├── integration.md
@@ -50,54 +135,6 @@ workspace-routing-skill/
         └── SKILL.md
 ```
 
-## Quick Start
-
-### 1. Inspect current routing
-
-```bash
-scripts/task-worktree status
-```
-
-### 2. Start a side task
-
-```bash
-scripts/task-worktree create feature/your-branch
-cd "$(scripts/task-worktree path feature/your-branch)"
-```
-
-### 3. Promote a side task back into the main workspace
-
-```bash
-scripts/task-worktree promote feature/your-branch
-```
-
-### 4. Read the workflow and integration docs
-
-- [docs/worktree-workflow.md](./docs/worktree-workflow.md)
-- [docs/integration.md](./docs/integration.md)
-
-## Commands
-
-```bash
-scripts/task-worktree create <branch> [base]
-scripts/task-worktree list
-scripts/task-worktree status
-scripts/task-worktree path <branch>
-scripts/task-worktree promote <branch>
-scripts/task-worktree remove <branch>
-```
-
-## Workflow Summary
-
-1. Keep the current primary task in the main workspace.
-2. Put parallel implementation work into side worktrees.
-3. Resume existing side work in place instead of creating duplicate worktrees.
-4. Promote a side task into the main workspace when it becomes the new primary task.
-5. Keep planning/spec artifacts aligned across workspaces.
-
-See [docs/worktree-workflow.md](./docs/worktree-workflow.md) for the full workflow.
-See [docs/integration.md](./docs/integration.md) for repository integration guidance.
-
 ## Skill Usage
 
 The included skill lives at:
@@ -110,35 +147,22 @@ It is a high-level workflow skill. It does not replace `git worktree`; it decide
 ## Notes
 
 - The helper script assumes a project-local `.worktrees/` directory.
-- The script is intentionally small and conservative.
+- The helper script depends on `git` and `bash` being available on the machine.
+- The npm package is a thin wrapper around the shell script; it does not add a Node runtime dependency beyond what npm already requires.
 - If your team uses a different planning system, replace “shared planning artifact” with your equivalent source of truth.
 
-## Publishing To GitHub
+## Publish To npm
 
-The directory already contains the minimum pieces expected from a standalone public repository:
-
-- `README.md`
-- `LICENSE`
-- `.gitignore`
-- `CONTRIBUTING.md`
-- `SECURITY.md`
-- reusable script
-- reusable skill
-- basic skill UI metadata
-- usage and integration docs
-
-To publish it as its own repository:
-
-1. copy or move `workspace-routing-skill/` into a standalone directory
-2. initialize a git repository there
-3. create the first commit
-4. push to a new GitHub repository
-
-Example:
+Suggested release flow:
 
 ```bash
-cd workspace-routing-skill
-git init
-git add .
-git commit -m "Introduce workspace routing skill and helper script"
+npm login
+npm version patch
+npm publish
+```
+
+Before publishing, verify the package contents locally:
+
+```bash
+npm pack --dry-run
 ```

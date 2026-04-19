@@ -1,0 +1,34 @@
+{
+  "name": "workspace-routing-skill",
+  "version": "0.1.0",
+  "description": "Route primary and parallel development tasks between a main workspace and side git worktrees.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bnfaf/workspace-routing-skill.git"
+  },
+  "homepage": "https://github.com/bnfaf/workspace-routing-skill#readme",
+  "bugs": {
+    "url": "https://github.com/bnfaf/workspace-routing-skill/issues"
+  },
+  "bin": {
+    "task-worktree": "./scripts/task-worktree",
+    "workspace-routing-skill": "./scripts/task-worktree"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "docs",
+    "scripts/task-worktree",
+    "skills/workspace-routing"
+  ],
+  "keywords": [
+    "git",
+    "worktree",
+    "workflow",
+    "developer-tools",
+    "automation",
+    "workspace",
+    "routing"
+  ]
+}
