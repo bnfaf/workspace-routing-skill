@@ -1,5 +1,9 @@
 # Releasing
 
+## Current state
+
+The project is package-ready but **not published yet**.
+
 ## Local verification
 
 Run the local verification bundle before publishing:
@@ -7,6 +11,24 @@ Run the local verification bundle before publishing:
 ```bash
 npm run verify
 npm pack --dry-run
+```
+
+## Registry
+
+Make sure you are targeting the public npm registry, not a company-internal mirror:
+
+```bash
+npm config get registry
+npm config set registry https://registry.npmjs.org/
+```
+
+## Authentication
+
+This machine must be logged in to npm before publishing:
+
+```bash
+npm whoami
+npm login
 ```
 
 ## Versioning
@@ -22,7 +44,6 @@ npm version major
 ## Publish
 
 ```bash
-npm login
 npm publish
 ```
 

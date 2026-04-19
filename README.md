@@ -1,7 +1,6 @@
 # Workspace Routing Skill
 
 [![CI](https://github.com/bnfaf/workspace-routing-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/bnfaf/workspace-routing-skill/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/workspace-routing-skill)](https://www.npmjs.com/package/workspace-routing-skill)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 `workspace-routing-skill` is a small open-source project for teams that use:
@@ -13,7 +12,7 @@
 The project provides:
 
 - a human-facing CLI: `task-worktree`
-- an npm-installable entrypoint: `workspace-routing-skill`
+- a planned npm entrypoint: `workspace-routing-skill`
 - a high-level agent workflow skill: `skills/workspace-routing/SKILL.md`
 - reference docs, examples, and integration guidance
 
@@ -36,9 +35,19 @@ This project packages a practical routing model instead of another low-level wor
 
 ## Install
 
-### npm
+### From source today
 
-Global install:
+```bash
+git clone git@github.com:bnfaf/workspace-routing-skill.git
+cd workspace-routing-skill
+./scripts/task-worktree status
+```
+
+### From npm after publish
+
+The package metadata is ready, but the package is **not published yet**.
+
+Once published, the install flow will be:
 
 ```bash
 npm install -g workspace-routing-skill
@@ -51,18 +60,10 @@ task-worktree status
 workspace-routing-skill status
 ```
 
-One-off use with `npx`:
+One-off use with `npx` will also work after publish:
 
 ```bash
 npx workspace-routing-skill status
-```
-
-### Source checkout
-
-```bash
-git clone git@github.com:bnfaf/workspace-routing-skill.git
-cd workspace-routing-skill
-./scripts/task-worktree status
 ```
 
 ## Quick Start
@@ -174,19 +175,15 @@ workspace-routing-skill/
 
 ## Publish To npm
 
-Suggested release flow:
+The package is not published yet.
 
-```bash
-npm login
-npm version patch
-npm publish
-```
-
-Before publishing:
+When you are ready to publish, follow [docs/releasing.md](./docs/releasing.md). The short version is:
 
 ```bash
 npm run verify
-npm pack --dry-run
+npm config set registry https://registry.npmjs.org/
+npm login
+npm publish
 ```
 
 ## Notes
