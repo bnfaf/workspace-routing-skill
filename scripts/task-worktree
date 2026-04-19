@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+WORKTREE_ROOT="$REPO_ROOT/.worktrees"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/task-worktree create <branch> [base]
+  scripts/task-worktree list
+  scripts/task-worktree status
+  scripts/task-worktree path <branch>
+  scripts/task-worktree promote <branch>
+  scripts/task-worktree remove <branch>
+  scripts/task-worktree help
+
+Commands:
+  create  Create or reuse a worktree for <branch>. When [base] is omitted, HEAD is used.
+  list    Show tracked worktrees under .worktrees/.
+  status  Show the main workspace branch plus tracked worktrees.
+  path    Print the expected worktree path for <branch>.
+  promote Move <branch> from its worktree back into the main workspace safely.
+  remove  Remove the worktree directory for <branch> but keep the branch.
+  help    Show this message.
+EOF
+}
+
+fail() {
+  printf 'Error: %s\n' "$1" >&2
+  exit 1
+}
+
+ensure_worktree_dir() {
+  mkdir -p "$WORKTREE_ROOT"
+}
+
+branch_path() {
+  printf '%s/%s\n' "$WORKTREE_ROOT" "$1"
+}
+
+branch_exists_local() {
+  git show-ref --verify --quiet "refs/heads/$1"
+}
+
+branch_exists_remote() {
+  git show-ref --verify --quiet "refs/remotes/origin/$1"
+}
+
+path_exists() {
+  [ -d "$(branch_path "$1")" ]
+}
+
+is_branch_checked_out() {
+  git worktree list --porcelain | awk '/^branch /{print $2}' | grep -qx "refs/heads/$1"
+}
+
+create_worktree() {
+  local branch="${1:-}"
+  local base="${2:-HEAD}"
+  local path
+
+  [ -n "$branch" ] || fail "missing branch name"
+  path="$(branch_path "$branch")"
+
+  ensure_worktree_dir
+
+  if path_exists "$branch"; then
+    printf '%s\n' "$path"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$path")"
+
+  if is_branch_checked_out "$branch"; then
+    fail "branch '$branch' is already checked out in another worktree"
+  fi
+
+  if branch_exists_local "$branch"; then
+    git worktree add "$path" "$branch"
+  elif branch_exists_remote "$branch"; then
+    git worktree add "$path" --track -b "$branch" "origin/$branch"
+  else
+    git worktree add "$path" -b "$branch" "$base"
+  fi
+
+  printf '%s\n' "$path"
+}
+
+list_worktrees() {
+  if [ ! -d "$WORKTREE_ROOT" ]; then
+    printf 'No worktrees under %s\n' "$WORKTREE_ROOT"
+    return 0
+  fi
+
+  git worktree list | awk -v root="$WORKTREE_ROOT" '$1 ~ ("^" root) || NR == 1 {print}'
+}
+
+show_status() {
+  printf 'Main workspace:\n'
+  git -C "$REPO_ROOT" status --short -b
+  printf '\nTracked worktrees:\n'
+  list_worktrees
+}
+
+print_path() {
+  local branch="${1:-}"
+  [ -n "$branch" ] || fail "missing branch name"
+  printf '%s\n' "$(branch_path "$branch")"
+}
+
+worktree_has_changes() {
+  local path="$1"
+  [ -n "$(git -C "$path" status --porcelain)" ]
+}
+
+promote_branch() {
+  local branch="${1:-}"
+  local path
+  local stash_message
+  local stash_ref=""
+
+  [ -n "$branch" ] || fail "missing branch name"
+  path="$(branch_path "$branch")"
+  [ -d "$path" ] || fail "worktree does not exist: $path"
+
+  if worktree_has_changes "$path"; then
+    stash_message="task-worktree-promote-$branch-$(date +%s)"
+    git -C "$path" stash push -u -m "$stash_message" >/dev/null
+    stash_ref="$(git -C "$REPO_ROOT" stash list | awk -v msg="$stash_message" '$0 ~ msg {print $1; exit}')"
+    [ -n "$stash_ref" ] || fail "failed to locate promote stash for branch '$branch'"
+  fi
+
+  git worktree remove "$path"
+  git -C "$REPO_ROOT" checkout "$branch"
+
+  if [ -n "$stash_ref" ]; then
+    git -C "$REPO_ROOT" stash pop "$stash_ref" >/dev/null
+  fi
+
+  printf 'Promoted %s into main workspace\n' "$branch"
+}
+
+remove_worktree() {
+  local branch="${1:-}"
+  local path
+
+  [ -n "$branch" ] || fail "missing branch name"
+  path="$(branch_path "$branch")"
+  [ -d "$path" ] || fail "worktree does not exist: $path"
+
+  git worktree remove "$path"
+  printf 'Removed %s\n' "$path"
+}
+
+main() {
+  local command="${1:-help}"
+
+  case "$command" in
+    create)
+      shift
+      create_worktree "${1:-}" "${2:-HEAD}"
+      ;;
+    list)
+      list_worktrees
+      ;;
+    status)
+      show_status
+      ;;
+    path)
+      shift
+      print_path "${1:-}"
+      ;;
+    promote)
+      shift
+      promote_branch "${1:-}"
+      ;;
+    remove)
+      shift
+      remove_worktree "${1:-}"
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      usage
+      fail "unknown command: $command"
+      ;;
+  esac
+}
+
+main "$@"

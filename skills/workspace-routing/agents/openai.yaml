@@ -1,0 +1,4 @@
+version: 1
+display_name: Workspace Routing
+short_description: Route work between the main workspace and side worktrees.
+default_prompt: Decide whether this task should stay in the main workspace, move into a side worktree, resume from an existing worktree, or be promoted back into the main workspace.
