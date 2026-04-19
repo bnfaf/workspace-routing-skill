@@ -18,6 +18,7 @@ This reduces branch-switching churn while preserving a stable home for the task 
 | --- | --- | --- |
 | No active primary task and a task is ready for implementation | Main workspace | Lowest switching cost |
 | Main workspace already has an active primary task | Side worktree | Protect main-task context |
+| Main workspace is waiting on review, CI, agent execution, dependency, or rollout | Side worktree | Use waiting time without disturbing the primary task |
 | Need to continue an existing parallel task | Existing side worktree | Reuse existing context |
 | A side task becomes the new primary task | Promote back to main workspace | Re-center the main workspace |
 | Task is read-only or just review/exploration | Current correct workspace | No migration needed |
@@ -73,9 +74,13 @@ Rules:
 - moving between main workspace and side worktree must not fork planning state
 - update planning status to match implementation reality before claiming completion
 
+When a directory is configured under `.workspace-routing/config` as a shared directory, it is physically shared across worktrees and should be treated as shared context rather than isolated implementation code.
+
 ## Operational Principles
 
 - Do not interrupt the main workspace for every new task.
 - Do not create a new worktree when an existing one already holds the task.
 - Do not manually run a fragile migration sequence if `promote` already covers the standard case.
 - Do not remove a side worktree before confirming its changes are safe.
+- Do not add normal source-code directories to `shared_dirs`; only share context directories.
+- If a shared directory becomes detached, repair it before running `promote` or `remove`.

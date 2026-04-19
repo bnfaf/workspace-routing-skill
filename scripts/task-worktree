@@ -2,34 +2,56 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT_NAME="$(basename "$0")"
 DEFAULT_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 REPO_ROOT="${WORKSPACE_ROUTING_REPO_ROOT:-$DEFAULT_REPO_ROOT}"
 WORKTREE_ROOT="${WORKSPACE_ROUTING_WORKTREE_ROOT:-${REPO_ROOT:+$REPO_ROOT/.worktrees}}"
+ROUTING_ROOT="${REPO_ROOT:+$REPO_ROOT/.workspace-routing}"
+CONFIG_PATH="${WORKSPACE_ROUTING_CONFIG:-${ROUTING_ROOT:+$ROUTING_ROOT/config}}"
+SHARED_ROOT="${ROUTING_ROOT:+$ROUTING_ROOT/shared}"
+NODE_BIN="${WORKSPACE_ROUTING_NODE_BIN:-node}"
+HELPER_SCRIPT="$SCRIPT_DIR/shared-dir-helper.js"
+
+LINK_MODE_REQUESTED="auto"
+LINK_MODE_RESOLVED="auto"
+SHARED_DIRS=()
+SHARED_CONFIG_LOADED=0
+INSPECT_EXISTS="no"
+INSPECT_KIND="missing"
+INSPECT_TARGET=""
+WORKTREE_PATHS=()
+WORKTREE_BRANCHES=()
 
 usage() {
   cat <<EOF2
 Usage:
-  $SCRIPT_NAME create <branch> [base]
+  $SCRIPT_NAME create <branch> [base] [--adopt=main|side]
   $SCRIPT_NAME list
   $SCRIPT_NAME status
   $SCRIPT_NAME path <branch>
+  $SCRIPT_NAME repair [--dir <path>] [--adopt=main|side]
   $SCRIPT_NAME promote <branch>
   $SCRIPT_NAME remove <branch>
   $SCRIPT_NAME help
 
 Commands:
-  create  Create or reuse a worktree for <branch>. When [base] is omitted, HEAD is used.
-  list    Show tracked worktrees under the configured worktree root.
-  status  Show the main workspace branch plus tracked worktrees.
-  path    Print the expected worktree path for <branch>.
-  promote Move <branch> from its worktree back into the main workspace safely.
-  remove  Remove the worktree directory for <branch> but keep the branch.
-  help    Show this message.
+  create   Create or reuse a worktree for <branch>. When [base] is omitted, HEAD is used.
+           Shared directories are attached after creation. If main and side contents differ,
+           rerun with --adopt=main or --adopt=side.
+  list     Show tracked worktrees under the configured worktree root.
+  status   Show the main workspace branch, tracked worktrees, and shared directory health.
+  path     Print the expected worktree path for <branch>.
+  repair   Restore configured shared directories when a workspace was detached from the shared source.
+  promote  Move <branch> from its worktree back into the main workspace safely.
+  remove   Remove the worktree directory for <branch> but keep the branch.
+  help     Show this message.
 
 Environment:
   WORKSPACE_ROUTING_REPO_ROOT       Override the repository root to operate on.
   WORKSPACE_ROUTING_WORKTREE_ROOT   Override the worktree root directory.
+  WORKSPACE_ROUTING_CONFIG          Override the shared-directory config path.
+  WORKSPACE_ROUTING_NODE_BIN        Override the Node.js executable used for shared-dir helpers.
 EOF2
 }
 
@@ -38,14 +60,53 @@ fail() {
   exit 1
 }
 
+helper() {
+  "$NODE_BIN" "$HELPER_SCRIPT" "$@"
+}
+
+canonical_path() {
+  printf '%s\n' "$1" | sed 's#\\#/#g'
+}
+
+normalize_relative_path() {
+  local value="$1"
+  value="${value#./}"
+  while [ "${value%/}" != "$value" ]; do
+    value="${value%/}"
+  done
+  printf '%s\n' "$value"
+}
+
 ensure_repo_context() {
   [ -n "$REPO_ROOT" ] || fail "could not determine repository root; run inside a git repository or set WORKSPACE_ROUTING_REPO_ROOT"
   [ -d "$REPO_ROOT/.git" ] || git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "repository root is not a git repository: $REPO_ROOT"
   [ -n "$WORKTREE_ROOT" ] || fail "could not determine worktree root"
+  [ -f "$HELPER_SCRIPT" ] || fail "missing shared-dir helper script: $HELPER_SCRIPT"
 }
 
 ensure_worktree_dir() {
   mkdir -p "$WORKTREE_ROOT"
+}
+
+ensure_routing_dirs() {
+  mkdir -p "$ROUTING_ROOT" "$SHARED_ROOT"
+}
+
+worktree_root_relative_path() {
+  local relative_root
+
+  case "$WORKTREE_ROOT" in
+    "$REPO_ROOT"|"$REPO_ROOT"/*|"$REPO_ROOT"\\*)
+      relative_root="${WORKTREE_ROOT#"$REPO_ROOT"}"
+      relative_root="${relative_root#"/"}"
+      relative_root="${relative_root#"\\"}"
+      relative_root="$(canonical_path "$relative_root")"
+      printf '%s\n' "$relative_root"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 branch_path() {
@@ -68,9 +129,631 @@ is_branch_checked_out() {
   git -C "$REPO_ROOT" worktree list --porcelain | awk '/^branch /{print $2}' | grep -qx "refs/heads/$1"
 }
 
+load_shared_config() {
+  local raw_line
+  local line
+  local section=""
+  local trimmed_value
+
+  [ "$SHARED_CONFIG_LOADED" -eq 0 ] || return 0
+
+  SHARED_DIRS=()
+  LINK_MODE_REQUESTED="auto"
+  LINK_MODE_RESOLVED="auto"
+  SHARED_CONFIG_LOADED=1
+
+  [ -f "$CONFIG_PATH" ] || return 0
+
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line="$(printf '%s\n' "$raw_line" | sed 's/[[:space:]]*#.*$//' | sed 's/^[[:space:]]*//' | sed 's/[[:space:]]*$//')"
+    [ -n "$line" ] || continue
+
+    case "$line" in
+      \[*\])
+        section="${line#\[}"
+        section="${section%\]}"
+        ;;
+      link_mode=*)
+        [ -z "$section" ] || fail "link_mode must be defined before any section in $CONFIG_PATH"
+        LINK_MODE_REQUESTED="${line#link_mode=}"
+        ;;
+      -\ *)
+        [ "$section" = "shared_dirs" ] || fail "list entries are only supported under [shared_dirs] in $CONFIG_PATH"
+        trimmed_value="$(normalize_relative_path "${line#- }")"
+        [ -n "$trimmed_value" ] || fail "shared_dirs entries must not be empty in $CONFIG_PATH"
+        SHARED_DIRS+=("$trimmed_value")
+        ;;
+      *)
+        fail "unsupported config line in $CONFIG_PATH: $line"
+        ;;
+    esac
+  done < "$CONFIG_PATH"
+
+  if [ "${#SHARED_DIRS[@]}" -gt 0 ]; then
+    LINK_MODE_RESOLVED="$(helper resolve-mode "$LINK_MODE_REQUESTED")"
+  fi
+}
+
+shared_dirs_configured() {
+  load_shared_config
+  [ "${#SHARED_DIRS[@]}" -gt 0 ]
+}
+
+shared_source_path() {
+  printf '%s/%s\n' "$SHARED_ROOT" "$(normalize_relative_path "$1")"
+}
+
+shared_source_display_path() {
+  canonical_path "$(shared_source_path "$1")"
+}
+
+workspace_shared_path() {
+  printf '%s/%s\n' "$1" "$(normalize_relative_path "$2")"
+}
+
+inspect_path_state() {
+  local target_path="$1"
+  local key
+  local value
+
+  INSPECT_EXISTS="no"
+  INSPECT_KIND="missing"
+  INSPECT_TARGET=""
+
+  while IFS='=' read -r key value; do
+    case "$key" in
+      exists)
+        INSPECT_EXISTS="$value"
+        ;;
+      kind)
+        INSPECT_KIND="$value"
+        ;;
+      target)
+        INSPECT_TARGET="$value"
+        ;;
+    esac
+  done <<EOF2
+$(helper inspect "$target_path")
+EOF2
+}
+
+path_has_material() {
+  local target_path="$1"
+
+  inspect_path_state "$target_path"
+  case "$INSPECT_KIND" in
+    missing)
+      return 1
+      ;;
+    directory)
+      [ "$(helper is-empty "$target_path")" = "no" ]
+      ;;
+    link|file)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+compare_directories() {
+  helper compare "$1" "$2"
+}
+
+replace_directory() {
+  helper replace-dir "$1" "$2"
+}
+
+ensure_directory_link() {
+  helper ensure-link "$LINK_MODE_REQUESTED" "$1" "$2"
+}
+
+material_path_for_workspace() {
+  local workspace_path="$1"
+  local expected_source="$2"
+  local expected_display
+
+  expected_display="$(canonical_path "$expected_source")"
+  inspect_path_state "$workspace_path"
+
+  case "$INSPECT_KIND" in
+    missing)
+      printf '\n'
+      ;;
+    file)
+      fail "shared directory path '$workspace_path' is a file; only directories can be shared"
+      ;;
+    link)
+      if [ "$INSPECT_TARGET" = "$expected_display" ]; then
+        if [ "$(helper exists "$expected_source")" = "yes" ] && [ "$(helper is-empty "$expected_source")" = "no" ]; then
+          printf '%s\n' "$expected_source"
+        else
+          printf '\n'
+        fi
+      else
+        fail "shared directory path '$workspace_path' points to '$INSPECT_TARGET' instead of '$expected_display'"
+      fi
+      ;;
+    directory)
+      if [ "$(helper is-empty "$workspace_path")" = "yes" ]; then
+        printf '\n'
+      else
+        printf '%s\n' "$workspace_path"
+      fi
+      ;;
+    *)
+      fail "shared directory path '$workspace_path' is in an unsupported state: $INSPECT_KIND"
+      ;;
+  esac
+}
+
+material_paths_match() {
+  local first_path="$1"
+  local second_path="$2"
+
+  [ -n "$first_path" ] || return 1
+  [ -n "$second_path" ] || return 1
+  [ "$first_path" = "$second_path" ] && return 0
+  [ "$(compare_directories "$first_path" "$second_path")" = "same" ]
+}
+
+determine_source_of_truth() {
+  local relative_path="$1"
+  local main_path="$2"
+  local side_path="$3"
+  local source_path="$4"
+  local adopt_preference="$5"
+  local source_material=""
+  local main_material=""
+  local side_material=""
+  local candidate_labels=()
+  local candidate_paths=()
+  local candidate_count
+  local first_path
+  local first_label
+  local same_contents="yes"
+  local index
+
+  source_material="$(material_path_for_workspace "$source_path" "$source_path")"
+  main_material="$(material_path_for_workspace "$main_path" "$source_path")"
+  side_material="$(material_path_for_workspace "$side_path" "$source_path")"
+
+  [ -n "$source_material" ] && candidate_labels+=("source") && candidate_paths+=("$source_material")
+  [ -n "$main_material" ] && candidate_labels+=("main") && candidate_paths+=("$main_material")
+  [ -n "$side_material" ] && candidate_labels+=("side") && candidate_paths+=("$side_material")
+
+  candidate_count="${#candidate_labels[@]}"
+  if [ "$candidate_count" -eq 0 ]; then
+    printf 'source-empty\n'
+    return 0
+  fi
+
+  if [ "$candidate_count" -eq 1 ]; then
+    printf '%s\n' "${candidate_labels[0]}"
+    return 0
+  fi
+
+  first_label="${candidate_labels[0]}"
+  first_path="${candidate_paths[0]}"
+  for ((index = 1; index < candidate_count; index += 1)); do
+    if ! material_paths_match "$first_path" "${candidate_paths[$index]}"; then
+      same_contents="no"
+      break
+    fi
+  done
+
+  if [ "$same_contents" = "yes" ]; then
+    if [ -n "$source_material" ]; then
+      printf 'source\n'
+    else
+      printf '%s\n' "$first_label"
+    fi
+    return 0
+  fi
+
+  case "$adopt_preference" in
+    main)
+      [ -n "$main_material" ] || fail "shared directory '$relative_path' differs between main and side, but main has no content to adopt"
+      printf 'main\n'
+      ;;
+    side)
+      [ -n "$side_material" ] || fail "shared directory '$relative_path' differs between main and side, but side has no content to adopt"
+      printf 'side\n'
+      ;;
+    *)
+      fail "shared directory '$relative_path' has different contents in main and side worktrees; rerun create with --adopt=main or --adopt=side"
+      ;;
+  esac
+}
+
+materialize_source_of_truth() {
+  local chosen_source="$1"
+  local main_path="$2"
+  local side_path="$3"
+  local source_path="$4"
+  local source_material=""
+  local main_material=""
+  local side_material=""
+
+  source_material="$(material_path_for_workspace "$source_path" "$source_path")"
+  main_material="$(material_path_for_workspace "$main_path" "$source_path")"
+  side_material="$(material_path_for_workspace "$side_path" "$source_path")"
+
+  case "$chosen_source" in
+    source)
+      [ -n "$source_material" ] || replace_directory "$source_path.__missing__" "$source_path"
+      ;;
+    source-empty)
+      replace_directory "$source_path.__missing__" "$source_path"
+      ;;
+    main)
+      replace_directory "$main_material" "$source_path"
+      ;;
+    side)
+      replace_directory "$side_material" "$source_path"
+      ;;
+    *)
+      fail "unknown source-of-truth selection: $chosen_source"
+      ;;
+  esac
+}
+
+select_repair_source() {
+  local relative_path="$1"
+  local source_path="$2"
+  local adopt_preference="$3"
+  shift 3
+  local candidates=("$@")
+  local labels=()
+  local paths=()
+  local candidate
+  local label
+  local material_path
+  local first_path=""
+  local same_contents="yes"
+  local index
+
+  material_path="$(material_path_for_workspace "$source_path" "$source_path")"
+  if [ -n "$material_path" ]; then
+    labels+=("source")
+    paths+=("$material_path")
+  fi
+
+  for candidate in "${candidates[@]}"; do
+    label="${candidate%%::*}"
+    material_path="${candidate#*::}"
+    if [ -n "$material_path" ]; then
+      labels+=("$label")
+      paths+=("$material_path")
+    fi
+  done
+
+  if [ "${#labels[@]}" -eq 0 ]; then
+    printf 'source-empty\n'
+    return 0
+  fi
+
+  first_path="${paths[0]}"
+  for ((index = 1; index < ${#paths[@]}; index += 1)); do
+    if ! material_paths_match "$first_path" "${paths[$index]}"; then
+      same_contents="no"
+      break
+    fi
+  done
+
+  if [ "$same_contents" = "yes" ]; then
+    printf '%s\n' "${labels[0]}"
+    return 0
+  fi
+
+  case "$adopt_preference" in
+    main)
+      for ((index = 0; index < ${#labels[@]}; index += 1)); do
+        if [ "${labels[$index]}" = "main" ]; then
+          printf 'main\n'
+          return 0
+        fi
+      done
+      fail "shared directory '$relative_path' differs across workspaces, but main has no content to adopt"
+      ;;
+    side)
+      for ((index = 0; index < ${#labels[@]}; index += 1)); do
+        if [ "${labels[$index]}" != "source" ] && [ "${labels[$index]}" != "main" ]; then
+          printf '%s\n' "${labels[$index]}"
+          return 0
+        fi
+      done
+      fail "shared directory '$relative_path' differs across workspaces, but no side worktree has content to adopt"
+      ;;
+    *)
+      fail "shared directory '$relative_path' differs across workspaces; rerun repair with --adopt=main or --adopt=side"
+      ;;
+  esac
+}
+
+attach_workspace_to_source() {
+  local workspace_path="$1"
+  local source_path="$2"
+  local expected_display
+
+  expected_display="$(canonical_path "$source_path")"
+  inspect_path_state "$workspace_path"
+
+  case "$INSPECT_KIND" in
+    link)
+      [ "$INSPECT_TARGET" = "$expected_display" ] || fail "shared directory path '$workspace_path' points to '$INSPECT_TARGET' instead of '$expected_display'"
+      return 0
+      ;;
+    file)
+      fail "shared directory path '$workspace_path' is a file; only directories can be shared"
+      ;;
+    directory|missing)
+      rm -rf "$workspace_path"
+      ensure_directory_link "$source_path" "$workspace_path"
+      ;;
+    *)
+      fail "shared directory path '$workspace_path' is in an unsupported state: $INSPECT_KIND"
+      ;;
+  esac
+}
+
+ensure_shared_dir_attached() {
+  local relative_path="$1"
+  local side_workspace="$2"
+  local adopt_preference="$3"
+  local main_path
+  local side_path
+  local source_path
+  local source_choice
+
+  main_path="$(workspace_shared_path "$REPO_ROOT" "$relative_path")"
+  side_path="$(workspace_shared_path "$side_workspace" "$relative_path")"
+  source_path="$(shared_source_path "$relative_path")"
+
+  source_choice="$(determine_source_of_truth "$relative_path" "$main_path" "$side_path" "$source_path" "$adopt_preference")"
+  materialize_source_of_truth "$source_choice" "$main_path" "$side_path" "$source_path"
+  attach_workspace_to_source "$main_path" "$source_path"
+  attach_workspace_to_source "$side_path" "$source_path"
+}
+
+ensure_shared_dirs_attached() {
+  local side_workspace="$1"
+  local adopt_preference="$2"
+  local relative_path
+
+  shared_dirs_configured || return 0
+  ensure_routing_dirs
+
+  for relative_path in "${SHARED_DIRS[@]}"; do
+    ensure_shared_dir_attached "$relative_path" "$side_workspace" "$adopt_preference"
+  done
+}
+
+shared_dir_state_for_workspace() {
+  local workspace_path="$1"
+  local relative_path="$2"
+  local target_path
+  local source_path
+  local expected_display
+
+  target_path="$(workspace_shared_path "$workspace_path" "$relative_path")"
+  source_path="$(shared_source_path "$relative_path")"
+  expected_display="$(canonical_path "$source_path")"
+  inspect_path_state "$target_path"
+
+  case "$INSPECT_KIND" in
+    missing)
+      printf 'missing\n'
+      ;;
+    file)
+      printf 'file\n'
+      ;;
+    directory)
+      printf 'detached\n'
+      ;;
+    link)
+      if [ "$INSPECT_TARGET" != "$expected_display" ]; then
+        printf 'detached\n'
+      elif [ "$(helper exists "$source_path")" = "yes" ]; then
+        printf 'shared\n'
+      else
+        printf 'broken\n'
+      fi
+      ;;
+    *)
+      printf '%s\n' "$INSPECT_KIND"
+      ;;
+  esac
+}
+
+assert_shared_dirs_healthy_for_workspace() {
+  local workspace_path="$1"
+  local workspace_label="$2"
+  local relative_path
+  local state
+
+  shared_dirs_configured || return 0
+  for relative_path in "${SHARED_DIRS[@]}"; do
+    state="$(shared_dir_state_for_workspace "$workspace_path" "$relative_path")"
+    [ "$state" = "shared" ] || fail "shared directory '$relative_path' is $state in $workspace_label; repair the shared link before running this command"
+  done
+}
+
+collect_worktrees() {
+  local line
+  local current_path=""
+  local current_branch=""
+
+  WORKTREE_PATHS=()
+  WORKTREE_BRANCHES=()
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -z "$line" ]; then
+      if [ -n "$current_path" ]; then
+        WORKTREE_PATHS+=("$current_path")
+        WORKTREE_BRANCHES+=("${current_branch:-detached}")
+      fi
+      current_path=""
+      current_branch=""
+      continue
+    fi
+
+    case "$line" in
+      worktree\ *)
+        current_path="${line#worktree }"
+        ;;
+      branch\ refs/heads/*)
+        current_branch="${line#branch refs/heads/}"
+        ;;
+    esac
+  done < <(git -C "$REPO_ROOT" worktree list --porcelain)
+}
+
+materialize_label_to_source() {
+  local selected_label="$1"
+  local source_path="$2"
+  shift 2
+  local candidates=("$@")
+  local candidate
+  local label
+  local material_path
+
+  case "$selected_label" in
+    source)
+      return 0
+      ;;
+    source-empty)
+      replace_directory "$source_path.__missing__" "$source_path"
+      return 0
+      ;;
+  esac
+
+  for candidate in "${candidates[@]}"; do
+    label="${candidate%%::*}"
+    material_path="${candidate#*::}"
+    if [ "$label" = "$selected_label" ]; then
+      if [ "$(canonical_path "$material_path")" != "$(canonical_path "$source_path")" ]; then
+        replace_directory "$material_path" "$source_path"
+      fi
+      return 0
+    fi
+  done
+
+  fail "failed to locate repair source '$selected_label'"
+}
+
+repair_shared_dir() {
+  local relative_path="$1"
+  local adopt_preference="$2"
+  local source_path
+  local candidates=()
+  local main_path
+  local side_path
+  local side_label
+  local side_material
+  local selected_label
+  local index
+
+  source_path="$(shared_source_path "$relative_path")"
+  main_path="$(workspace_shared_path "$REPO_ROOT" "$relative_path")"
+  candidates+=("main::$(material_path_for_workspace "$main_path" "$source_path")")
+
+  collect_worktrees
+  for ((index = 0; index < ${#WORKTREE_PATHS[@]}; index += 1)); do
+    [ "$(canonical_path "${WORKTREE_PATHS[$index]}")" = "$(canonical_path "$REPO_ROOT")" ] && continue
+    side_path="$(workspace_shared_path "${WORKTREE_PATHS[$index]}" "$relative_path")"
+    side_label="side:${WORKTREE_BRANCHES[$index]}"
+    side_material="$(material_path_for_workspace "$side_path" "$source_path")"
+    candidates+=("$side_label::$side_material")
+  done
+
+  selected_label="$(select_repair_source "$relative_path" "$source_path" "$adopt_preference" "${candidates[@]}")"
+  materialize_label_to_source "$selected_label" "$source_path" "${candidates[@]}"
+
+  attach_workspace_to_source "$main_path" "$source_path"
+  for ((index = 0; index < ${#WORKTREE_PATHS[@]}; index += 1)); do
+    [ "$(canonical_path "${WORKTREE_PATHS[$index]}")" = "$(canonical_path "$REPO_ROOT")" ] && continue
+    side_path="$(workspace_shared_path "${WORKTREE_PATHS[$index]}" "$relative_path")"
+    attach_workspace_to_source "$side_path" "$source_path"
+  done
+}
+
+repair_shared_dirs() {
+  local adopt_preference="$1"
+  local target_dir="$2"
+  local relative_path
+  local repaired=()
+
+  shared_dirs_configured || fail "no shared_dirs configured in $CONFIG_PATH"
+  ensure_routing_dirs
+
+  for relative_path in "${SHARED_DIRS[@]}"; do
+    if [ -n "$target_dir" ] && [ "$relative_path" != "$target_dir" ]; then
+      continue
+    fi
+
+    repair_shared_dir "$relative_path" "$adopt_preference"
+    repaired+=("$relative_path")
+  done
+
+  [ "${#repaired[@]}" -gt 0 ] || fail "no shared directory matched '$target_dir'"
+  printf 'Repaired shared directories: %s\n' "$(IFS=', '; printf '%s' "${repaired[*]}")"
+}
+
+shared_status_summary() {
+  local relative_path
+  local source_path
+  local state
+  local index
+
+  shared_dirs_configured || return 0
+  collect_worktrees
+
+  printf '\nShared directories:\n'
+  for relative_path in "${SHARED_DIRS[@]}"; do
+    source_path="$(shared_source_display_path "$relative_path")"
+    printf -- '- %s\n' "$relative_path"
+    printf '  mode: %s\n' "$LINK_MODE_RESOLVED"
+    printf '  source: %s\n' "$source_path"
+    state="$(shared_dir_state_for_workspace "$REPO_ROOT" "$relative_path")"
+    printf '  main: %s\n' "$state"
+
+    for ((index = 0; index < ${#WORKTREE_PATHS[@]}; index += 1)); do
+      [ "$(canonical_path "${WORKTREE_PATHS[$index]}")" = "$(canonical_path "$REPO_ROOT")" ] && continue
+      state="$(shared_dir_state_for_workspace "${WORKTREE_PATHS[$index]}" "$relative_path")"
+      printf '  %s: %s\n' "${WORKTREE_BRANCHES[$index]}" "$state"
+    done
+  done
+}
+
+git_status_filtered() {
+  local workspace_path="$1"
+  local relative_root=""
+  local args=()
+  local relative_path
+
+  args=(-C "$workspace_path" status --porcelain -- .)
+
+  if [ "$workspace_path" = "$REPO_ROOT" ]; then
+    relative_root="$(worktree_root_relative_path || true)"
+    [ -n "$relative_root" ] && args+=(":(exclude)$relative_root")
+    args+=(":(exclude).workspace-routing/shared")
+  fi
+
+  if shared_dirs_configured; then
+    for relative_path in "${SHARED_DIRS[@]}"; do
+      args+=(":(exclude)$relative_path")
+    done
+  fi
+
+  git "${args[@]}"
+}
+
 create_worktree() {
   local branch="${1:-}"
   local base="${2:-HEAD}"
+  local adopt_preference="${3:-}"
   local path
 
   [ -n "$branch" ] || fail "missing branch name"
@@ -79,6 +762,7 @@ create_worktree() {
   ensure_worktree_dir
 
   if path_exists "$branch"; then
+    ensure_shared_dirs_attached "$path" "$adopt_preference"
     printf '%s\n' "$path"
     return 0
   fi
@@ -90,23 +774,27 @@ create_worktree() {
   fi
 
   if branch_exists_local "$branch"; then
-    git -C "$REPO_ROOT" worktree add "$path" "$branch"
+    git -C "$REPO_ROOT" worktree add "$path" "$branch" >/dev/null
   elif branch_exists_remote "$branch"; then
-    git -C "$REPO_ROOT" worktree add "$path" --track -b "$branch" "origin/$branch"
+    git -C "$REPO_ROOT" worktree add "$path" --track -b "$branch" "origin/$branch" >/dev/null
   else
-    git -C "$REPO_ROOT" worktree add "$path" -b "$branch" "$base"
+    git -C "$REPO_ROOT" worktree add "$path" -b "$branch" "$base" >/dev/null
   fi
 
+  ensure_shared_dirs_attached "$path" "$adopt_preference"
   printf '%s\n' "$path"
 }
 
 list_worktrees() {
+  local normalized_root
+
   if [ ! -d "$WORKTREE_ROOT" ]; then
     printf 'No worktrees under %s\n' "$WORKTREE_ROOT"
     return 0
   fi
 
-  git -C "$REPO_ROOT" worktree list | awk -v root="$WORKTREE_ROOT" '$1 ~ ("^" root) || NR == 1 {print}'
+  normalized_root="$(canonical_path "$WORKTREE_ROOT")"
+  git -C "$REPO_ROOT" worktree list | awk -v root="$normalized_root" 'index($1, root) == 1 || NR == 1 {print}'
 }
 
 show_status() {
@@ -114,6 +802,7 @@ show_status() {
   git -C "$REPO_ROOT" status --short -b
   printf '\nTracked worktrees:\n'
   list_worktrees
+  shared_status_summary
 }
 
 print_path() {
@@ -124,7 +813,11 @@ print_path() {
 
 worktree_has_changes() {
   local path="$1"
-  [ -n "$(git -C "$path" status --porcelain)" ]
+  [ -n "$(git_status_filtered "$path")" ]
+}
+
+main_workspace_has_changes() {
+  [ -n "$(git_status_filtered "$REPO_ROOT")" ]
 }
 
 promote_branch() {
@@ -136,16 +829,22 @@ promote_branch() {
   [ -n "$branch" ] || fail "missing branch name"
   path="$(branch_path "$branch")"
   [ -d "$path" ] || fail "worktree does not exist: $path"
+  assert_shared_dirs_healthy_for_workspace "$REPO_ROOT" "main workspace"
+  assert_shared_dirs_healthy_for_workspace "$path" "worktree '$branch'"
+
+  if main_workspace_has_changes; then
+    fail "main workspace has uncommitted changes; commit, stash, or discard them before promote"
+  fi
 
   if worktree_has_changes "$path"; then
     stash_message="task-worktree-promote-$branch-$(date +%s)"
     git -C "$path" stash push -u -m "$stash_message" >/dev/null
-    stash_ref="$(git -C "$REPO_ROOT" stash list | awk -v msg="$stash_message" '$0 ~ msg {print $1; exit}')"
+    stash_ref="$(git -C "$REPO_ROOT" stash list | awk -v msg="$stash_message" '$0 ~ msg {ref=$1; sub(/:$/, "", ref); print ref; exit}')"
     [ -n "$stash_ref" ] || fail "failed to locate promote stash for branch '$branch'"
   fi
 
-  git -C "$REPO_ROOT" worktree remove "$path"
-  git -C "$REPO_ROOT" checkout "$branch"
+  git -C "$REPO_ROOT" worktree remove "$path" >/dev/null
+  git -C "$REPO_ROOT" checkout "$branch" >/dev/null
 
   if [ -n "$stash_ref" ]; then
     git -C "$REPO_ROOT" stash pop "$stash_ref" >/dev/null
@@ -161,9 +860,79 @@ remove_worktree() {
   [ -n "$branch" ] || fail "missing branch name"
   path="$(branch_path "$branch")"
   [ -d "$path" ] || fail "worktree does not exist: $path"
+  assert_shared_dirs_healthy_for_workspace "$path" "worktree '$branch'"
 
-  git -C "$REPO_ROOT" worktree remove "$path"
+  git -C "$REPO_ROOT" worktree remove "$path" >/dev/null
   printf 'Removed %s\n' "$path"
+}
+
+parse_create_arguments() {
+  CREATE_BRANCH=""
+  CREATE_BASE="HEAD"
+  CREATE_ADOPT=""
+  local positional_count=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --adopt=main|--adopt=side)
+        CREATE_ADOPT="${1#--adopt=}"
+        ;;
+      --adopt=*)
+        fail "unsupported --adopt value: ${1#--adopt=}"
+        ;;
+      -*)
+        fail "unknown create option: $1"
+        ;;
+      *)
+        positional_count=$((positional_count + 1))
+        case "$positional_count" in
+          1)
+            CREATE_BRANCH="$1"
+            ;;
+          2)
+            CREATE_BASE="$1"
+            ;;
+          *)
+            fail "create accepts at most two positional arguments: <branch> [base]"
+            ;;
+        esac
+        ;;
+    esac
+    shift
+  done
+
+  [ -n "$CREATE_BRANCH" ] || fail "missing branch name"
+}
+
+parse_repair_arguments() {
+  REPAIR_ADOPT=""
+  REPAIR_DIR=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --adopt=main|--adopt=side)
+        REPAIR_ADOPT="${1#--adopt=}"
+        ;;
+      --adopt=*)
+        fail "unsupported --adopt value: ${1#--adopt=}"
+        ;;
+      --dir)
+        shift
+        [ "$#" -gt 0 ] || fail "--dir requires a path"
+        REPAIR_DIR="$(normalize_relative_path "$1")"
+        ;;
+      --dir=*)
+        REPAIR_DIR="$(normalize_relative_path "${1#--dir=}")"
+        ;;
+      -*)
+        fail "unknown repair option: $1"
+        ;;
+      *)
+        fail "unexpected repair argument: $1"
+        ;;
+    esac
+    shift
+  done
 }
 
 main() {
@@ -173,7 +942,8 @@ main() {
     create)
       shift
       ensure_repo_context
-      create_worktree "${1:-}" "${2:-HEAD}"
+      parse_create_arguments "$@"
+      create_worktree "$CREATE_BRANCH" "$CREATE_BASE" "$CREATE_ADOPT"
       ;;
     list)
       ensure_repo_context
@@ -187,6 +957,12 @@ main() {
       shift
       ensure_repo_context
       print_path "${1:-}"
+      ;;
+    repair)
+      shift
+      ensure_repo_context
+      parse_repair_arguments "$@"
+      repair_shared_dirs "$REPAIR_ADOPT" "$REPAIR_DIR"
       ;;
     promote)
       shift

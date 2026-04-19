@@ -6,12 +6,19 @@ The project is package-ready but **not published yet**.
 
 ## Local verification
 
-Run the local verification bundle before publishing:
+Run the local baseline verification first:
 
 ```bash
 npm run verify
-npm pack --dry-run
 ```
+
+Then run the release-oriented package check:
+
+```bash
+npm run verify:release
+```
+
+If your machine has multiple Bash installations, set `WORKSPACE_ROUTING_BASH` so verification uses the correct one.
 
 ## Registry
 

@@ -19,13 +19,14 @@
     "README.md",
     "LICENSE",
     "docs",
-    "scripts/task-worktree",
+    "scripts",
     "skills/workspace-routing"
   ],
   "scripts": {
-    "verify:cli": "bash -n scripts/task-worktree && ./scripts/task-worktree help >/dev/null",
-    "verify:package": "npm pack --dry-run >/dev/null",
-    "verify": "npm run verify:cli && npm run verify:package"
+    "test": "node tests/task-worktree.test.js",
+    "verify:cli": "node scripts/verify-cli.js",
+    "verify:release": "npm pack --dry-run",
+    "verify": "npm run verify:cli && npm test"
   },
   "keywords": [
     "git",

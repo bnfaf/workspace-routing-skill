@@ -16,13 +16,14 @@ Core model:
 - main workspace = current primary task
 - side worktrees = parallel implementation tasks
 - shared planning state = one source of truth across workspaces
+- shared context directories = explicit whitelist only; implementation code remains isolated
 
 ## When to Use
 
 Use this skill when:
 
 - a new implementation task arrives while the main workspace already has an active task
-- the current main task is waiting on review, dependency, rollout, or external confirmation
+- the current main task is waiting on review, CI, dependency, rollout, agent execution, or external confirmation
 - you need to continue a previously created side task
 - you need to move a side-task branch back into the main workspace
 - you need to decide where a shared planning/spec artifact should continue
@@ -76,6 +77,12 @@ scripts/task-worktree promote <branch>
 scripts/task-worktree remove <branch>
 ```
 
+### Repair detached shared directories
+
+```bash
+scripts/task-worktree repair [--adopt=main|side]
+```
+
 ## Shared Planning Rule
 
 Keep one planning identity per task.
@@ -83,6 +90,7 @@ Keep one planning identity per task.
 - do not create conflicting versions across workspaces
 - continue the same planning artifact after promotion
 - update planning state to match implementation reality
+- only whitelist explicit shared context directories; do not treat normal code directories as shared state
 
 ## Output Contract
 

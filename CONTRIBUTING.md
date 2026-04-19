@@ -41,6 +41,6 @@ Contributions should preserve that goal:
 Before opening a PR, run:
 
 ```bash
-bash -n scripts/task-worktree
-scripts/task-worktree help
+npm run verify
+npm run verify:release
 ```

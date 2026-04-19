@@ -15,6 +15,7 @@ The project provides:
 - a planned npm entrypoint: `workspace-routing-skill`
 - a high-level agent workflow skill: `skills/workspace-routing/SKILL.md`
 - reference docs, examples, and integration guidance
+- optional shared context directories that stay in one physical location across worktrees
 
 ## Why This Exists
 
@@ -26,6 +27,8 @@ A lot of `git worktree` advice stops at mechanics. Real teams still need answers
 - how do you keep planning files from drifting across workspaces?
 
 This project packages a practical routing model instead of another low-level worktree cheatsheet.
+
+It is especially useful when the current primary task is blocked on review, CI, agent execution, dependency wait, or external confirmation and you want to use that time to advance another implementation task safely.
 
 ## Operating Model
 
@@ -112,6 +115,7 @@ task-worktree create <branch> [base]
 task-worktree list
 task-worktree status
 task-worktree path <branch>
+task-worktree repair [--dir <path>] [--adopt=main|side]
 task-worktree promote <branch>
 task-worktree remove <branch>
 ```
@@ -127,6 +131,24 @@ export WORKSPACE_ROUTING_WORKTREE_ROOT=/path/to/repo/.worktrees
 
 This keeps the default behavior simple while allowing repositories with custom directory layouts to adopt the tool.
 
+To share context directories such as `OpenSPEC/` across the main workspace and side worktrees, add `.workspace-routing/config`:
+
+```text
+link_mode=auto
+
+[shared_dirs]
+- OpenSPEC
+- .workspace-routing/shared-notes
+```
+
+Rules:
+
+- only configured `shared_dirs` are shared
+- all other code and implementation files remain isolated per worktree
+- if main and side contents differ during first attach, rerun `create` with `--adopt=main` or `--adopt=side`
+- shared directories are physically stored under `.workspace-routing/shared/`
+- if a shared directory is detached or broken later, use `task-worktree repair`
+
 ## Cross-Platform Support
 
 Current support target:
@@ -136,6 +158,15 @@ Current support target:
 - WSL / Git Bash style environments with `bash` and `git`
 
 The CLI is a Bash script, so it is not designed for a pure PowerShell-only environment.
+
+If you need to point verification at a specific Bash executable, set `WORKSPACE_ROUTING_BASH`.
+
+Shared directory link strategy defaults to:
+
+- macOS / Linux: `symlink`
+- Windows: `junction`
+
+Override it in `.workspace-routing/config` with `link_mode=symlink` or `link_mode=junction`.
 
 ## Documentation
 
@@ -173,6 +204,8 @@ workspace-routing-skill/
         └── SKILL.md
 ```
 
+The repository also includes `scripts/verify-cli.js` for explicit Bash verification and `tests/task-worktree.test.js` for end-to-end CLI behavior checks.
+
 ## Publish To npm
 
 The package is not published yet.
@@ -181,6 +214,7 @@ When you are ready to publish, follow [docs/releasing.md](./docs/releasing.md). 
 
 ```bash
 npm run verify
+npm run verify:release
 npm config set registry https://registry.npmjs.org/
 npm login
 npm publish
