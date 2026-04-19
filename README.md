@@ -1,5 +1,9 @@
 # Workspace Routing Skill
 
+[![CI](https://github.com/bnfaf/workspace-routing-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/bnfaf/workspace-routing-skill/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/workspace-routing-skill)](https://www.npmjs.com/package/workspace-routing-skill)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 `workspace-routing-skill` is a small open-source project for teams that use:
 
 - one main workspace for the current primary task
@@ -8,22 +12,23 @@
 
 The project provides:
 
-- a high-level workflow skill: `skills/workspace-routing/SKILL.md`
-- a lightweight helper script: `scripts/task-worktree`
-- an npm-installable CLI entrypoint
-- reference docs for the workflow and common scenarios
-- an integration guide for adapting the workflow to another repository
+- a human-facing CLI: `task-worktree`
+- an npm-installable entrypoint: `workspace-routing-skill`
+- a high-level agent workflow skill: `skills/workspace-routing/SKILL.md`
+- reference docs, examples, and integration guidance
 
-## Why
+## Why This Exists
 
-Many teams know how to use `git worktree`, but still lack a practical routing model for real development:
+A lot of `git worktree` advice stops at mechanics. Real teams still need answers to:
 
-- when should a task stay in the main workspace?
-- when should a new task move into a side worktree?
+- when should work stay in the main workspace?
+- when should a task move into a side worktree?
 - when should a side task be promoted back into the main workspace?
-- how do you prevent planning files from drifting across workspaces?
+- how do you keep planning files from drifting across workspaces?
 
-This project answers those questions with a simple operating model:
+This project packages a practical routing model instead of another low-level worktree cheatsheet.
+
+## Operating Model
 
 - main workspace = current primary task
 - side worktrees = parallel implementation tasks
@@ -54,12 +59,10 @@ npx workspace-routing-skill status
 
 ### Source checkout
 
-If you prefer to use the script directly from source:
-
 ```bash
 git clone git@github.com:bnfaf/workspace-routing-skill.git
 cd workspace-routing-skill
-scripts/task-worktree status
+./scripts/task-worktree status
 ```
 
 ## Quick Start
@@ -83,10 +86,23 @@ cd "$(task-worktree path feature/your-branch)"
 task-worktree promote feature/your-branch
 ```
 
-### 4. Read the workflow and integration docs
+### 4. Remove a completed side worktree
 
-- [docs/worktree-workflow.md](./docs/worktree-workflow.md)
-- [docs/integration.md](./docs/integration.md)
+```bash
+task-worktree remove feature/your-branch
+```
+
+## CLI vs Skill
+
+Use the CLI when a human is routing workspaces directly from the terminal.
+
+Use the included skill when an agent needs to decide:
+
+- whether work belongs in the main workspace or a side worktree
+- whether an existing worktree should be resumed instead of duplicated
+- whether a side task should be promoted back into the main workspace
+
+The CLI executes the routing actions. The skill provides the decision policy.
 
 ## Commands
 
@@ -99,23 +115,42 @@ task-worktree promote <branch>
 task-worktree remove <branch>
 ```
 
-When installed via npm, `workspace-routing-skill` is available as an alias of `task-worktree`.
+## Configuration
 
-## Workflow Summary
+The CLI supports lightweight configuration through environment variables:
 
-1. Keep the current primary task in the main workspace.
-2. Put parallel implementation work into side worktrees.
-3. Resume existing side work in place instead of creating duplicate worktrees.
-4. Promote a side task into the main workspace when it becomes the new primary task.
-5. Keep planning/spec artifacts aligned across workspaces.
+```bash
+export WORKSPACE_ROUTING_REPO_ROOT=/path/to/repo
+export WORKSPACE_ROUTING_WORKTREE_ROOT=/path/to/repo/.worktrees
+```
 
-See [docs/worktree-workflow.md](./docs/worktree-workflow.md) for the full workflow.
-See [docs/integration.md](./docs/integration.md) for repository integration guidance.
+This keeps the default behavior simple while allowing repositories with custom directory layouts to adopt the tool.
+
+## Cross-Platform Support
+
+Current support target:
+
+- macOS
+- Linux
+- WSL / Git Bash style environments with `bash` and `git`
+
+The CLI is a Bash script, so it is not designed for a pure PowerShell-only environment.
+
+## Documentation
+
+- [Workflow guide](./docs/worktree-workflow.md)
+- [Integration guide](./docs/integration.md)
+- [Examples](./docs/examples.md)
+- [FAQ](./docs/faq.md)
+- [Release guide](./docs/releasing.md)
 
 ## Project Structure
 
 ```text
 workspace-routing-skill/
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 ├── .gitignore
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -124,7 +159,9 @@ workspace-routing-skill/
 ├── package.json
 ├── docs/
 │   ├── examples.md
+│   ├── faq.md
 │   ├── integration.md
+│   ├── releasing.md
 │   └── worktree-workflow.md
 ├── scripts/
 │   └── task-worktree
@@ -134,22 +171,6 @@ workspace-routing-skill/
         │   └── openai.yaml
         └── SKILL.md
 ```
-
-## Skill Usage
-
-The included skill lives at:
-
-- [skills/workspace-routing/SKILL.md](./skills/workspace-routing/SKILL.md)
-- [skills/workspace-routing/agents/openai.yaml](./skills/workspace-routing/agents/openai.yaml)
-
-It is a high-level workflow skill. It does not replace `git worktree`; it decides where work should live and then uses the helper script to execute that decision.
-
-## Notes
-
-- The helper script assumes a project-local `.worktrees/` directory.
-- The helper script depends on `git` and `bash` being available on the machine.
-- The npm package is a thin wrapper around the shell script; it does not add a Node runtime dependency beyond what npm already requires.
-- If your team uses a different planning system, replace “shared planning artifact” with your equivalent source of truth.
 
 ## Publish To npm
 
@@ -161,8 +182,15 @@ npm version patch
 npm publish
 ```
 
-Before publishing, verify the package contents locally:
+Before publishing:
 
 ```bash
+npm run verify
 npm pack --dry-run
 ```
+
+## Notes
+
+- The npm package is intentionally a thin wrapper around the shell script.
+- The project does not require a private planning system; replace “shared planning artifact” with your own source of truth.
+- If cross-platform requirements become stricter later, that is the point to consider a Node rewrite. Not before.

@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Verify CLI syntax and package
+        run: npm run verify
+
+      - name: Verify global install alias
+        run: |
+          npm install -g .
+          task-worktree help >/dev/null
+          workspace-routing-skill help >/dev/null

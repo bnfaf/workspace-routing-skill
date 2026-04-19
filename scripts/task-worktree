@@ -3,34 +3,45 @@
 set -euo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-WORKTREE_ROOT="$REPO_ROOT/.worktrees"
+DEFAULT_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+REPO_ROOT="${WORKSPACE_ROUTING_REPO_ROOT:-$DEFAULT_REPO_ROOT}"
+WORKTREE_ROOT="${WORKSPACE_ROUTING_WORKTREE_ROOT:-${REPO_ROOT:+$REPO_ROOT/.worktrees}}"
 
 usage() {
-  cat <<'EOF'
+  cat <<EOF2
 Usage:
-  scripts/task-worktree create <branch> [base]
-  scripts/task-worktree list
-  scripts/task-worktree status
-  scripts/task-worktree path <branch>
-  scripts/task-worktree promote <branch>
-  scripts/task-worktree remove <branch>
-  scripts/task-worktree help
+  $SCRIPT_NAME create <branch> [base]
+  $SCRIPT_NAME list
+  $SCRIPT_NAME status
+  $SCRIPT_NAME path <branch>
+  $SCRIPT_NAME promote <branch>
+  $SCRIPT_NAME remove <branch>
+  $SCRIPT_NAME help
 
 Commands:
   create  Create or reuse a worktree for <branch>. When [base] is omitted, HEAD is used.
-  list    Show tracked worktrees under .worktrees/.
+  list    Show tracked worktrees under the configured worktree root.
   status  Show the main workspace branch plus tracked worktrees.
   path    Print the expected worktree path for <branch>.
   promote Move <branch> from its worktree back into the main workspace safely.
   remove  Remove the worktree directory for <branch> but keep the branch.
   help    Show this message.
-EOF
+
+Environment:
+  WORKSPACE_ROUTING_REPO_ROOT       Override the repository root to operate on.
+  WORKSPACE_ROUTING_WORKTREE_ROOT   Override the worktree root directory.
+EOF2
 }
 
 fail() {
   printf 'Error: %s\n' "$1" >&2
   exit 1
+}
+
+ensure_repo_context() {
+  [ -n "$REPO_ROOT" ] || fail "could not determine repository root; run inside a git repository or set WORKSPACE_ROUTING_REPO_ROOT"
+  [ -d "$REPO_ROOT/.git" ] || git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "repository root is not a git repository: $REPO_ROOT"
+  [ -n "$WORKTREE_ROOT" ] || fail "could not determine worktree root"
 }
 
 ensure_worktree_dir() {
@@ -42,11 +53,11 @@ branch_path() {
 }
 
 branch_exists_local() {
-  git show-ref --verify --quiet "refs/heads/$1"
+  git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$1"
 }
 
 branch_exists_remote() {
-  git show-ref --verify --quiet "refs/remotes/origin/$1"
+  git -C "$REPO_ROOT" show-ref --verify --quiet "refs/remotes/origin/$1"
 }
 
 path_exists() {
@@ -54,7 +65,7 @@ path_exists() {
 }
 
 is_branch_checked_out() {
-  git worktree list --porcelain | awk '/^branch /{print $2}' | grep -qx "refs/heads/$1"
+  git -C "$REPO_ROOT" worktree list --porcelain | awk '/^branch /{print $2}' | grep -qx "refs/heads/$1"
 }
 
 create_worktree() {
@@ -79,11 +90,11 @@ create_worktree() {
   fi
 
   if branch_exists_local "$branch"; then
-    git worktree add "$path" "$branch"
+    git -C "$REPO_ROOT" worktree add "$path" "$branch"
   elif branch_exists_remote "$branch"; then
-    git worktree add "$path" --track -b "$branch" "origin/$branch"
+    git -C "$REPO_ROOT" worktree add "$path" --track -b "$branch" "origin/$branch"
   else
-    git worktree add "$path" -b "$branch" "$base"
+    git -C "$REPO_ROOT" worktree add "$path" -b "$branch" "$base"
   fi
 
   printf '%s\n' "$path"
@@ -95,7 +106,7 @@ list_worktrees() {
     return 0
   fi
 
-  git worktree list | awk -v root="$WORKTREE_ROOT" '$1 ~ ("^" root) || NR == 1 {print}'
+  git -C "$REPO_ROOT" worktree list | awk -v root="$WORKTREE_ROOT" '$1 ~ ("^" root) || NR == 1 {print}'
 }
 
 show_status() {
@@ -133,7 +144,7 @@ promote_branch() {
     [ -n "$stash_ref" ] || fail "failed to locate promote stash for branch '$branch'"
   fi
 
-  git worktree remove "$path"
+  git -C "$REPO_ROOT" worktree remove "$path"
   git -C "$REPO_ROOT" checkout "$branch"
 
   if [ -n "$stash_ref" ]; then
@@ -151,7 +162,7 @@ remove_worktree() {
   path="$(branch_path "$branch")"
   [ -d "$path" ] || fail "worktree does not exist: $path"
 
-  git worktree remove "$path"
+  git -C "$REPO_ROOT" worktree remove "$path"
   printf 'Removed %s\n' "$path"
 }
 
@@ -161,24 +172,30 @@ main() {
   case "$command" in
     create)
       shift
+      ensure_repo_context
       create_worktree "${1:-}" "${2:-HEAD}"
       ;;
     list)
+      ensure_repo_context
       list_worktrees
       ;;
     status)
+      ensure_repo_context
       show_status
       ;;
     path)
       shift
+      ensure_repo_context
       print_path "${1:-}"
       ;;
     promote)
       shift
+      ensure_repo_context
       promote_branch "${1:-}"
       ;;
     remove)
       shift
+      ensure_repo_context
       remove_worktree "${1:-}"
       ;;
     help|-h|--help)

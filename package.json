@@ -22,6 +22,11 @@
     "scripts/task-worktree",
     "skills/workspace-routing"
   ],
+  "scripts": {
+    "verify:cli": "bash -n scripts/task-worktree && ./scripts/task-worktree help >/dev/null",
+    "verify:package": "npm pack --dry-run >/dev/null",
+    "verify": "npm run verify:cli && npm run verify:package"
+  },
   "keywords": [
     "git",
     "worktree",
